@@ -1,0 +1,6 @@
+{
+  "name": "DailyForge",
+  "description": "A minimal, modern personal productivity dashboard for tracking tasks, notes, voice memos, and goals.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
