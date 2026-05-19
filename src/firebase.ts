@@ -2,7 +2,7 @@ import { initializeApp } from "firebase/app";
 import { getMessaging } from "firebase/messaging";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyC1ewgSgQkX2bXnBNJDp_oPx5YcDrX_wLs",
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
   authDomain: "dailyforge-189c1.firebaseapp.com",
   projectId: "dailyforge-189c1",
   storageBucket: "dailyforge-189c1.firebasestorage.app",
@@ -12,5 +12,15 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const messaging = typeof window !== "undefined" ? getMessaging(app) : null;
-export const VAPID_KEY = "BDRtVkBxOIwrK0Ob5zaelFmBaF7U8sjGmLqu3A1jAOXKfTBJTUPZQbwXOLHbm1xhHKh19mYr17Wevj-8GiobxYM";
+
+let messaging = null;
+try {
+  if (typeof window !== "undefined") {
+    messaging = getMessaging(app);
+  }
+} catch (e) {
+  console.error("Firebase messaging could not be initialized:", e);
+}
+
+export { messaging };
+export const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY;
