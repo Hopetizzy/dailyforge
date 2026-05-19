@@ -11,16 +11,17 @@ const firebaseConfig = {
   measurementId: "G-VQERPM2F13"
 };
 
-const app = initializeApp(firebaseConfig);
+let app: any = null;
+let messaging: any = null;
 
-let messaging = null;
 try {
+  app = initializeApp(firebaseConfig);
   if (typeof window !== "undefined") {
     messaging = getMessaging(app);
   }
 } catch (e) {
-  console.error("Firebase messaging could not be initialized:", e);
+  console.error("Firebase could not be initialized:", e);
 }
 
-export { messaging };
-export const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY;
+export { app, messaging };
+export const VAPID_KEY = import.meta.env.VITE_FIREBASE_VAPID_KEY || "";
