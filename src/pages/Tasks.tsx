@@ -255,6 +255,12 @@ function TaskItem({ task, onToggle, onDelete, onEdit }: TaskItemProps) {
         </p>
         
         <div className="flex flex-wrap items-center gap-3 mt-4">
+          {task.rolledOver && (
+            <span className="text-[9px] px-2 py-0.5 rounded-full font-black uppercase tracking-tighter bg-red-500/20 text-red-400 flex items-center gap-1 border border-red-500/20 shadow-[0_0_8px_rgba(239,68,68,0.2)]">
+              <AlertCircle size={10} />
+              Overdue
+            </span>
+          )}
           <span className={`text-[9px] px-2 py-0.5 rounded-full font-black uppercase tracking-tighter ${getCategoryColor(task.category)}`}>
             {task.category}
           </span>

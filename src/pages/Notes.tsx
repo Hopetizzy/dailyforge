@@ -156,12 +156,13 @@ interface NoteCardProps {
 }
 
 function NoteCard({ note, onDelete, onEdit, displayMode, tasks, goals }: NoteCardProps) {
+  const [isExpanded, setIsExpanded] = useState(false);
   const moodInfo = MOODS.find(m => m.value === note.mood);
   const linkedTask = tasks.find(t => t.id === note.linkedTaskId);
   const linkedGoal = goals.find(g => g.id === note.linkedGoalId);
   
   return (
-    <div className={`bg-white/5 backdrop-blur-lg border border-white/5 p-6 rounded-[2rem] group hover:bg-white/10 transition-all relative overflow-hidden ${displayMode === 'list' ? 'flex items-center gap-6' : 'flex flex-col h-[280px]'}`}>
+    <div className={`bg-white/5 backdrop-blur-lg border border-white/5 p-6 rounded-[2rem] group hover:bg-white/10 transition-all relative overflow-hidden ${displayMode === 'list' ? 'flex items-center gap-6' : `flex flex-col ${isExpanded ? 'min-h-[280px]' : 'h-[280px]'}`}`}>
       <div className="flex-1 min-w-0 z-10">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-3">
@@ -182,9 +183,22 @@ function NoteCard({ note, onDelete, onEdit, displayMode, tasks, goals }: NoteCar
           </div>
         </div>
         
-        <p className={`text-slate-400 leading-relaxed overflow-hidden font-medium italic ${displayMode === 'grid' ? 'line-clamp-4' : 'line-clamp-1'}`}>
-          "{note.content}"
-        </p>
+        <div className="relative z-10">
+          <p className={`text-slate-400 leading-relaxed overflow-hidden font-medium italic select-text cursor-text ${!isExpanded ? (displayMode === 'grid' ? 'line-clamp-4' : 'line-clamp-1') : ''}`}>
+            "{note.content}"
+          </p>
+          {note.content.length > 150 && (
+            <button 
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsExpanded(!isExpanded);
+              }}
+              className="text-xs font-bold text-indigo-400 hover:text-indigo-300 mt-2 focus:outline-none"
+            >
+              {isExpanded ? 'Show Less' : 'Show More'}
+            </button>
+          )}
+        </div>
 
         {(linkedTask || linkedGoal) && (
           <div className="flex flex-wrap gap-2 mt-4 pt-4 border-t border-white/5 opacity-80">

@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, Shield, Moon, Bell, Database, ExternalLink, MoonIcon, SunIcon, MonitorIcon, CheckSquare } from 'lucide-react';
+import { User, Shield, Moon, Bell, Database, ExternalLink, MoonIcon, SunIcon, MonitorIcon, CheckSquare, Upload, Download } from 'lucide-react';
 import { UserSettings } from '../types';
 
 interface SettingsProps {
@@ -13,6 +13,44 @@ export default function SettingsPage({ settings, setSettings }: SettingsProps) {
     { id: 'dark', label: 'Dark', icon: MoonIcon },
     { id: 'system', label: 'System', icon: MonitorIcon },
   ];
+
+  const handleExport = () => {
+    const data: Record<string, string> = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('dailyforge-')) {
+        data[key] = localStorage.getItem(key) || '';
+      }
+    }
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dailyforge-backup-${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const data = JSON.parse(event.target?.result as string);
+        for (const key in data) {
+          if (key.startsWith('dailyforge-')) {
+            localStorage.setItem(key, data[key]);
+          }
+        }
+        alert("Data imported successfully. The app will now reload.");
+        window.location.reload();
+      } catch (err) {
+        alert("Failed to import data. Invalid file format.");
+      }
+    };
+    reader.readAsText(file);
+  };
 
   return (
     <div className="max-w-3xl mx-auto space-y-12 pb-20">
@@ -103,10 +141,15 @@ export default function SettingsPage({ settings, setSettings }: SettingsProps) {
           </div>
         </div>
         <div className="p-10 flex flex-col sm:flex-row gap-6">
-           <button className="flex-1 px-8 py-5 bg-white/5 border border-white/5 text-white rounded-3xl font-black uppercase tracking-widest hover:bg-white/10 transition-all flex items-center justify-center gap-3">
-             <ExternalLink size={20} className="text-indigo-400" />
+           <button onClick={handleExport} className="flex-1 px-8 py-5 bg-white/5 border border-white/5 text-white rounded-3xl font-black uppercase tracking-widest hover:bg-white/10 transition-all flex items-center justify-center gap-3">
+             <Download size={20} className="text-indigo-400" />
              Export Data
            </button>
+           <label className="flex-1 px-8 py-5 bg-white/5 border border-white/5 text-white rounded-3xl font-black uppercase tracking-widest hover:bg-white/10 transition-all flex items-center justify-center gap-3 cursor-pointer">
+             <Upload size={20} className="text-emerald-400" />
+             Import Data
+             <input type="file" accept=".json" className="hidden" onChange={handleImport} />
+           </label>
            <button 
              onClick={() => {
                if (window.confirm("Are you sure you want to purge all records? This cannot be undone.")) {

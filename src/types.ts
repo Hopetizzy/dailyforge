@@ -18,6 +18,7 @@ export interface Task {
   completed: boolean;
   createdAt: string;
   completedAt?: string;
+  rolledOver?: boolean;
 }
 
 export interface Streak {

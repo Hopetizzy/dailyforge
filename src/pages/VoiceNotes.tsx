@@ -16,11 +16,14 @@ import {
   Plus,
   CheckCircle2,
   Target as TargetIcon,
-  Edit2
+  Edit2,
+  FastForward,
+  Rewind,
+  Download
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { VoiceNote, Task, Goal } from '../types';
-import { saveAudioBlob, getAudioBlob, deleteAudioBlob } from '../services/db';
+import { saveAudioBlob, getAudioBlob, deleteAudioBlob, saveTempChunk, getTempChunks, clearTempChunks } from '../services/db';
 
 interface VoiceNotesProps {
   voiceNotes: VoiceNote[];
@@ -37,24 +40,114 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
   const [search, setSearch] = useState('');
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [noteToEdit, setNoteToEdit] = useState<VoiceNote | null>(null);
+  const [audioData, setAudioData] = useState<number[]>(new Array(16).fill(15));
   
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const animationRef = useRef<number | null>(null);
+
+  const updateVisualizer = () => {
+    if (!analyserRef.current) return;
+    const dataArray = new Uint8Array(analyserRef.current.frequencyBinCount);
+    analyserRef.current.getByteFrequencyData(dataArray);
+    
+    const step = Math.floor(dataArray.length / 16) || 1;
+    const newAudioData = [];
+    for (let i = 0; i < 16; i++) {
+      const value = dataArray[i * step] || 0;
+      newAudioData.push(15 + (value / 255) * 40);
+    }
+    setAudioData(newAudioData);
+    animationRef.current = requestAnimationFrame(updateVisualizer);
+  };
+
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isRecording) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isRecording]);
+
+  useEffect(() => {
+    // Check for orphaned temporary chunks on load
+    const recoverUnsavedRecording = async () => {
+      try {
+        const chunks = await getTempChunks();
+        if (chunks.length > 0) {
+          const audioBlob = new Blob(chunks, { type: 'audio/webm' });
+          const id = Math.random().toString(36).substr(2, 9);
+          await saveAudioBlob(id, audioBlob);
+          await clearTempChunks();
+          
+          const recoveredNote: VoiceNote = {
+            id,
+            title: `Recovered Recording #${voiceNotes.length + 1}`,
+            tags: ['recovered', 'recorded'],
+            duration: chunks.length, // approx 1 chunk = 1 second
+            audioUrl: id,
+            createdAt: new Date().toISOString(),
+          };
+          
+          setVoiceNotes(prev => [recoveredNote, ...prev]);
+          setNoteToEdit(recoveredNote);
+          setIsSaveModalOpen(true);
+        }
+      } catch (err) {
+        console.error("Failed to recover recording:", err);
+      }
+    };
+    recoverUnsavedRecording();
+  }, [voiceNotes.length, setVoiceNotes]);
 
   const startRecording = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorderRef.current = new MediaRecorder(stream);
+      const stream = await navigator.mediaDevices.getUserMedia({ 
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        }
+      });
+      
+      const options = { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 128000 };
+      const mimeType = MediaRecorder.isTypeSupported(options.mimeType) ? options.mimeType : '';
+      mediaRecorderRef.current = new MediaRecorder(stream, mimeType ? options : undefined);
+      
       audioChunksRef.current = [];
 
-      mediaRecorderRef.current.ondataavailable = (event) => {
+      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioContextClass) {
+        const audioCtx = new AudioContextClass();
+        const analyser = audioCtx.createAnalyser();
+        const source = audioCtx.createMediaStreamSource(stream);
+        source.connect(analyser);
+        analyser.fftSize = 64; 
+        
+        audioContextRef.current = audioCtx;
+        analyserRef.current = analyser;
+        updateVisualizer();
+      }
+
+      mediaRecorderRef.current.ondataavailable = async (event) => {
         if (event.data.size > 0) {
           audioChunksRef.current.push(event.data);
+          try {
+            await saveTempChunk(event.data);
+          } catch (err) {
+            console.error("Failed to save temporary chunk", err);
+          }
         }
       };
 
-      mediaRecorderRef.current.start();
+      await clearTempChunks();
+      mediaRecorderRef.current.start(1000);
       setIsRecording(true);
       setIsPaused(false);
       setRecordingTime(0);
@@ -73,6 +166,9 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
       mediaRecorderRef.current.pause();
     }
+    if (audioContextRef.current && audioContextRef.current.state === 'running') {
+      audioContextRef.current.suspend();
+    }
   };
 
   const resumeRecording = () => {
@@ -83,10 +179,18 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
     if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'paused') {
       mediaRecorderRef.current.resume();
     }
+    if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+      audioContextRef.current.resume();
+    }
   };
 
   const stopRecording = () => {
     if (timerRef.current) clearInterval(timerRef.current);
+    if (animationRef.current) cancelAnimationFrame(animationRef.current);
+    if (audioContextRef.current) {
+      audioContextRef.current.close();
+      audioContextRef.current = null;
+    }
     
     if (mediaRecorderRef.current) {
       const time = recordingTime; // capture time before reset
@@ -94,6 +198,7 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
         const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
         const id = Math.random().toString(36).substr(2, 9);
         await saveAudioBlob(id, audioBlob);
+        await clearTempChunks();
         
         const newNote: VoiceNote = {
           id,
@@ -187,12 +292,11 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
 
         {isRecording && (
           <div className="mt-10 flex gap-1.5 h-12 items-center">
-             {[...Array(16)].map((_, i) => (
-                <motion.div 
+             {audioData.map((h, i) => (
+                <div 
                   key={i}
-                  animate={{ height: [15, Math.random() * 40 + 15, 15] }}
-                  transition={{ repeat: Infinity, duration: 0.4 + Math.random() * 0.4 }}
-                  className="w-1.5 bg-gradient-to-t from-indigo-500 to-purple-500 rounded-full shadow-lg shadow-indigo-500/20"
+                  style={{ height: `${h}px` }}
+                  className="w-1.5 bg-gradient-to-t from-indigo-500 to-purple-500 rounded-full shadow-lg shadow-indigo-500/20 transition-all duration-75"
                 />
              ))}
           </div>
@@ -229,6 +333,7 @@ export default function VoiceNotes({ voiceNotes, setVoiceNotes, tasks, goals, re
                 setNoteToEdit(note);
                 setIsSaveModalOpen(true);
               }}
+              setSearch={setSearch}
               tasks={tasks}
               goals={goals}
             />
@@ -372,13 +477,17 @@ interface VoiceNoteItemProps {
   formatTime: (s: number) => string;
   onDelete: (id: string) => void;
   onEdit: (vn: VoiceNote) => void;
+  setSearch: (s: string) => void;
   tasks: Task[];
   goals: Goal[];
   key?: string;
 }
 
-function VoiceNoteItem({ vn, formatTime, onDelete, onEdit, tasks, goals }: VoiceNoteItemProps) {
+function VoiceNoteItem({ vn, formatTime, onDelete, onEdit, setSearch, tasks, goals }: VoiceNoteItemProps) {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(vn.duration);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
@@ -400,18 +509,88 @@ function VoiceNoteItem({ vn, formatTime, onDelete, onEdit, tasks, goals }: Voice
         if (blob) {
           const url = URL.createObjectURL(blob);
           const audio = new Audio(url);
-          audio.onended = () => setIsPlaying(false);
+          audio.ontimeupdate = () => setCurrentTime(audio.currentTime);
+          audio.onloadedmetadata = () => {
+            if (audio.duration && audio.duration !== Infinity) {
+              setDuration(audio.duration);
+            }
+          };
+          audio.onended = () => {
+            setIsPlaying(false);
+            setCurrentTime(0);
+          };
+          audio.playbackRate = playbackRate;
           audioRef.current = audio;
+
+          if ('mediaSession' in navigator) {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: vn.title,
+              artist: 'DailyForge Voice Notes',
+            });
+            navigator.mediaSession.setActionHandler('play', () => { audio.play(); setIsPlaying(true); });
+            navigator.mediaSession.setActionHandler('pause', () => { audio.pause(); setIsPlaying(false); });
+            navigator.mediaSession.setActionHandler('seekbackward', () => {
+              audio.currentTime = Math.max(0, audio.currentTime - 10);
+            });
+            navigator.mediaSession.setActionHandler('seekforward', () => {
+              audio.currentTime = Math.min(audio.duration || 100, audio.currentTime + 10);
+            });
+          }
+
           audio.play();
           setIsPlaying(true);
         } else {
-          // Fallback if not recorded in browser (like mock data)
           alert("Audio file not found in local storage.");
         }
       } else {
+        if (audioRef.current.currentTime === duration) {
+          audioRef.current.currentTime = 0;
+        }
         audioRef.current.play();
         setIsPlaying(true);
       }
+    }
+  };
+
+  const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const time = Number(e.target.value);
+    setCurrentTime(time);
+    if (audioRef.current) {
+      audioRef.current.currentTime = time;
+    }
+  };
+
+  const skipBackward = () => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - 10);
+    }
+  };
+
+  const skipForward = () => {
+    if (audioRef.current) {
+      audioRef.current.currentTime = Math.min(duration, audioRef.current.currentTime + 10);
+    }
+  };
+
+  const togglePlaybackRate = () => {
+    const nextRate = playbackRate === 1 ? 1.5 : playbackRate === 1.5 ? 2 : 1;
+    setPlaybackRate(nextRate);
+    if (audioRef.current) {
+      audioRef.current.playbackRate = nextRate;
+    }
+  };
+
+  const downloadAudio = async () => {
+    const blob = await getAudioBlob(vn.audioUrl);
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${vn.title.replace(/\s+/g, '_')}.webm`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } else {
+      alert("Audio file not found in local storage.");
     }
   };
 
@@ -420,40 +599,84 @@ function VoiceNoteItem({ vn, formatTime, onDelete, onEdit, tasks, goals }: Voice
 
   return (
     <div className="bg-white/5 backdrop-blur-md border border-white/5 p-4 rounded-3xl flex flex-col gap-3 hover:bg-white/10 transition-all group relative overflow-hidden">
-      <div className="flex items-center gap-5">
-        <button 
-          onClick={togglePlay}
-          className={`w-14 h-14 flex items-center justify-center rounded-2xl transition-all border shrink-0 ${isPlaying ? 'bg-indigo-500 border-indigo-400 text-white shadow-lg shadow-indigo-500/20' : 'bg-white/5 border-white/10 text-indigo-400 hover:bg-white/10'}`}
-        >
-          {isPlaying ? <Pause size={24} fill="white" /> : <Play size={24} className="ml-1" fill="currentColor" />}
-        </button>
+      <div className="flex flex-col gap-3 z-10">
+        <div className="flex items-center gap-5">
+          <button 
+            onClick={togglePlay}
+            className={`w-14 h-14 flex items-center justify-center rounded-2xl transition-all border shrink-0 ${isPlaying ? 'bg-indigo-500 border-indigo-400 text-white shadow-lg shadow-indigo-500/20' : 'bg-white/5 border-white/10 text-indigo-400 hover:bg-white/10'}`}
+          >
+            {isPlaying ? <Pause size={24} fill="white" /> : <Play size={24} className="ml-1" fill="currentColor" />}
+          </button>
 
-        <div className="flex-1 min-w-0 z-10">
-          <h4 className="font-bold text-white text-lg truncate group-hover:text-indigo-300 transition-colors tracking-tight">{vn.title}</h4>
-          <div className="flex flex-wrap items-center gap-4 mt-1.5 text-[10px] text-slate-500 font-black uppercase tracking-widest">
-            <span className="flex items-center gap-1.5 bg-white/5 px-2 py-0.5 rounded-md border border-white/5"><Clock size={12} className="text-indigo-400" /> {formatTime(vn.duration)}</span>
-            <span className="flex items-center gap-1.5 bg-white/5 px-2 py-0.5 rounded-md border border-white/5"><Calendar size={12} className="text-purple-400" /> {new Date(vn.createdAt).toLocaleDateString()}</span>
-            <div className="flex gap-1">
-              {vn.tags.map(t => (
-                <span key={t} className="px-2 py-0.5 bg-indigo-500/10 border border-indigo-500/10 rounded text-indigo-300">#{t}</span>
-              ))}
+          <div className="flex-1 min-w-0">
+            <h4 className="font-bold text-white text-lg truncate group-hover:text-indigo-300 transition-colors tracking-tight">{vn.title}</h4>
+            <div className="flex flex-wrap items-center gap-4 mt-1.5 text-[10px] text-slate-500 font-black uppercase tracking-widest">
+              <span className="flex items-center gap-1.5 bg-white/5 px-2 py-0.5 rounded-md border border-white/5"><Clock size={12} className="text-indigo-400" /> {formatTime(duration)}</span>
+              <span className="flex items-center gap-1.5 bg-white/5 px-2 py-0.5 rounded-md border border-white/5"><Calendar size={12} className="text-purple-400" /> {new Date(vn.createdAt).toLocaleDateString()}</span>
+              <div className="flex gap-1 z-20">
+                {vn.tags.map(t => (
+                  <button 
+                    key={t} 
+                    onClick={() => setSearch(t)}
+                    className="px-2 py-0.5 bg-indigo-500/10 border border-indigo-500/10 rounded text-indigo-300 hover:bg-indigo-500/20 transition-colors"
+                  >
+                    #{t}
+                  </button>
+                ))}
+              </div>
             </div>
+          </div>
+
+          <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all translate-x-0 md:translate-x-2 md:group-hover:translate-x-0 z-20">
+            <button 
+              onClick={downloadAudio}
+              className="p-2.5 text-slate-500 hover:text-white hover:bg-white/10 rounded-xl transition-all"
+              title="Download Audio"
+            >
+              <Download size={18} />
+            </button>
+            <button 
+              onClick={() => onEdit(vn)}
+              className="p-2.5 text-slate-500 hover:text-white hover:bg-white/10 rounded-xl transition-all"
+            >
+              <Edit2 size={18} />
+            </button>
+            <button onClick={() => onDelete(vn.id)} className="p-2.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all">
+              <Trash2 size={18} />
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-all translate-x-2 group-hover:translate-x-0 z-10">
+        {/* Player Controls */}
+        <div className="flex items-center gap-4 w-full px-1 mt-1">
+          <span className="text-xs text-slate-400 font-bold w-10 text-right tabular-nums">{formatTime(Math.floor(currentTime))}</span>
+          
+          <button onClick={skipBackward} className="p-1.5 text-slate-400 hover:text-white transition-colors bg-white/5 rounded-lg hover:bg-white/10" title="Rewind 10s">
+            <Rewind size={16} fill="currentColor" />
+          </button>
+          
           <button 
-            onClick={() => onEdit(vn)}
-            className="p-2.5 text-slate-500 hover:text-white hover:bg-white/10 rounded-xl transition-all"
+            onClick={togglePlaybackRate} 
+            className="w-10 h-7 flex items-center justify-center text-[10px] font-black bg-white/5 hover:bg-white/10 text-indigo-400 rounded-lg transition-colors border border-white/5"
+            title="Playback Speed"
           >
-            <Edit2 size={18} />
+            {playbackRate}x
           </button>
-          <button className="p-2.5 text-slate-500 hover:text-white hover:bg-white/10 rounded-xl transition-all">
-            <MoreVertical size={18} />
+          
+          <input 
+            type="range" 
+            min={0} 
+            max={duration || 100} 
+            value={currentTime} 
+            onChange={handleScrub}
+            className="flex-1 h-1.5 bg-white/10 rounded-full appearance-none [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-indigo-500 [&::-webkit-slider-thumb]:rounded-full cursor-pointer focus:outline-none"
+          />
+          
+          <button onClick={skipForward} className="p-1.5 text-slate-400 hover:text-white transition-colors bg-white/5 rounded-lg hover:bg-white/10" title="Fast Forward 10s">
+            <FastForward size={16} fill="currentColor" />
           </button>
-          <button onClick={() => onDelete(vn.id)} className="p-2.5 text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 rounded-xl transition-all">
-            <Trash2 size={18} />
-          </button>
+
+          <span className="text-xs text-slate-400 font-bold w-10 tabular-nums">{formatTime(Math.floor(duration))}</span>
         </div>
       </div>
 

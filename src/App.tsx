@@ -47,7 +47,7 @@ export default function App() {
   });
   const [notifications, setNotifications] = useLocalStorage<InAppNotification[]>('df_notifications', []);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
-  const { sendNotification } = useNotifications(notifications, setNotifications);
+  const { sendNotification } = useNotifications(notifications, setNotifications, tasks);
 
   const userInitials = settings.name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase() || 'U';
 
@@ -89,8 +89,26 @@ export default function App() {
           actionsToday: false
         };
       });
+
+      setTasks(prevTasks => {
+        let hasChanges = false;
+        const newTasks = prevTasks.map(t => {
+          if (!t.completed && t.dueDate) {
+            const dueDate = new Date(t.dueDate);
+            dueDate.setHours(0,0,0,0);
+            if (dueDate < currDate) {
+              hasChanges = true;
+              const newDueDate = new Date(t.dueDate);
+              newDueDate.setFullYear(currDate.getFullYear(), currDate.getMonth(), currDate.getDate());
+              return { ...t, dueDate: newDueDate.toISOString(), rolledOver: true };
+            }
+          }
+          return t;
+        });
+        return hasChanges ? newTasks : prevTasks;
+      });
     }
-  }, [streak.lastActiveDate, setStreak]);
+  }, [streak.lastActiveDate, setStreak, setTasks]);
 
   const registerAction = () => {
     const todayStr = new Date().toLocaleDateString();
